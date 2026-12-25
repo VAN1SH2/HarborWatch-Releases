@@ -7,7 +7,7 @@
     <Nullable>enable</Nullable>
     <AssemblyName>HarborWatchLauncher</AssemblyName>
     <RootNamespace>HarborWatchLauncher</RootNamespace>
-    <Version>1.0.1</Version>
+    <Version>1.0.2</Version>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <SelfContained>true</SelfContained>
     <PublishSingleFile>true</PublishSingleFile>
@@ -17,4 +17,5 @@
     <ApplicationIcon>HarborWatch.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
   </PropertyGroup>
+  <ItemGroup><EmbeddedResource Include="LegacyManifests.json" /></ItemGroup>
 </Project>

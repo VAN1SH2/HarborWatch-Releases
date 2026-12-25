@@ -49,7 +49,7 @@ internal sealed class ReleaseFeed : IDisposable
     const string Api = "https://api.github.com/repos/" + Repo + "/releases";
     public const long MaxArchive = 2L * 1024 * 1024 * 1024;
     readonly HttpClient http = new(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromMinutes(10) };
-    public ReleaseFeed() { http.DefaultRequestHeaders.UserAgent.ParseAdd("HarborWatchLauncher/1.0.1"); }
+    public ReleaseFeed() { http.DefaultRequestHeaders.UserAgent.ParseAdd("HarborWatchLauncher/1.0.2"); }
     static bool Allowed(Uri u) => u.Scheme == "https" && u.IsDefaultPort && u.UserInfo.Length==0 &&
         (u.Host.Equals("api.github.com",StringComparison.OrdinalIgnoreCase) || u.Host.Equals("github.com",StringComparison.OrdinalIgnoreCase) ||
         u.Host.Equals("release-assets.githubusercontent.com",StringComparison.OrdinalIgnoreCase) || u.Host.Equals("objects.githubusercontent.com",StringComparison.OrdinalIgnoreCase));
@@ -89,7 +89,7 @@ internal sealed class ReleaseFeed : IDisposable
         string digest=Prop(asset,"digest");
         return digest.StartsWith("sha256:",StringComparison.OrdinalIgnoreCase)&&ValidHash(digest[7..]) ? digest[7..].ToLowerInvariant() : "";
     }
-    internal static bool ValidHash(string s) => s.Length==64 && s.All(Uri.IsHexDigit);
+    internal static bool ValidHash(string? s) => s is not null && s.Length==64 && s.All(Uri.IsHexDigit);
     internal static IEnumerable<Package> ParseReleases(JsonElement releases)
     {
         foreach(var rel in releases.EnumerateArray())

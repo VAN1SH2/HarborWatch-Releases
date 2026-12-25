@@ -10,6 +10,12 @@ internal static class Program
     [STAThread]
     static void Main(string[] args)
     {
+        if(args.Length==5 && args[0]=="--legacy-retention-test")
+        {
+            try{LegacyRetentionTests.RunLegacyAsync(args[1],args[2],args[3],args[4]).GetAwaiter().GetResult();Environment.ExitCode=0;}
+            catch(Exception e){File.AppendAllText(args[2],e.ToString());Environment.ExitCode=1;}
+            return;
+        }
         if(args.Length==5 && args[0]=="--shortcut-test")
         {
             try{DesktopShortcut.Test(args[1],args[2],args[3],args[4]);Environment.ExitCode=0;}
@@ -77,7 +83,7 @@ internal sealed class LauncherForm : Form
         Controls.Add(grid);
         var head=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=2,Margin=new(0)};
         head.RowStyles.Add(new(SizeType.Absolute,49));head.RowStyles.Add(new(SizeType.Percent,100));head.Controls.Add(title,0,0);head.Controls.Add(subtitle,0,1);grid.Controls.Add(head,0,0);
-        SetLabel(title,"HARBORWATCH",26,Accent,true);SetLabel(subtitle,"МОРСКОЕ ПРИКЛЮЧЕНИЕ  •  ЛАУНЧЕР 1.0.1",10,Muted,true);
+        SetLabel(title,"HARBORWATCH",26,Accent,true);SetLabel(subtitle,"МОРСКОЕ ПРИКЛЮЧЕНИЕ  •  ЛАУНЧЕР 1.0.2",10,Muted,true);
         var loc=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,BackColor=PanelColor,Padding=new(12,4,8,4)};
         loc.ColumnStyles.Add(new(SizeType.Percent,100));loc.ColumnStyles.Add(new(SizeType.Absolute,126));
         SetLabel(location,"Папка игры не выбрана",10,Cream);location.AutoEllipsis=true;
@@ -188,7 +194,7 @@ internal sealed class LauncherForm : Form
             var latest=await feed.LatestAsync(checkDeadline.Token);
             var installed=store.Playable(s);
             if(installed!=null&&GameVersion.TryParse(installed.Version,out var installedVersion)&&installedVersion.CompareTo(latest.Version)>=0)
-            {status.Text="Установлена актуальная версия";detail.Text=$"Последняя опубликованная сборка: {latest.Version}. Можно играть.";bar.Style=ProgressBarStyle.Continuous;bar.Value=1000;return;}
+            {await Task.Run(()=>store.PruneObsolete(),ct);status.Text="Установлена актуальная версия";detail.Text=$"Последняя опубликованная сборка: {latest.Version}. Можно играть.";bar.Style=ProgressBarStyle.Continuous;bar.Value=1000;return;}
             detail.Text=$"Новая версия: {latest.Version}. Размер: {latest.Size/1048576d:F1} МБ.";
             if(store.GameRunning()){status.Text="Найдена новая версия";detail.Text+=" Закройте игру и повторите проверку.";return;}
             var progress=new Progress<TransferProgress>(Report);
@@ -236,7 +242,7 @@ internal static class TestRunner
     {
         void Log(string s)=>File.AppendAllText(log,s+Environment.NewLine);
         Assert(!Directory.Exists(root),"test target must be new");
-        var st=new InstallStore(root,true);
+        bool running=false; var st=new InstallStore(root,true,integration?null:()=>running);
         Assert(GameVersion.TryParse("v0.14.0-beta.10",out var a)&&GameVersion.TryParse("v0.14.0-beta.2",out var b)&&a.CompareTo(b)>0,"SemVer prerelease");
         Assert(GameVersion.TryParse("0.14.0",out var stable)&&stable.CompareTo(a)>0&&!GameVersion.TryParse("launcher-v1.0.0",out _),"stable and launcher exclusion");
         Log("PASS semantic versions and launcher tags");
@@ -269,12 +275,34 @@ internal static class TestRunner
         var cancelExtract=new InlineProgress(p=>{if(p.Stage=="Установка"){duringExtract=true;cts.Cancel();}});
         try{await st.CommitZipAsync(big,v2,await Hash(big),cancelExtract,cts.Token);throw new Exception("cancellation accepted");}catch(OperationCanceledException){}
         Assert(duringExtract&&st.ReadState()==s1,"cancel during extraction preserves state");Log("PASS cancelled update during extraction preserves previous");
+        string incomplete=SafeIO.Child(root,"test-incomplete.zip");
+        using(var z=ZipFile.Open(incomplete,ZipArchiveMode.Create))
+        using(var w=new StreamWriter(z.CreateEntry("HarborWatch.exe").Open()))w.Write("test");
+        try{await st.CommitZipAsync(incomplete,v2,await Hash(incomplete),Silent,CancellationToken.None);throw new Exception("incomplete archive accepted");}catch(InvalidDataException){}
+        Assert(st.ReadState()==s1&&st.GetExe(s1.Current)!=null,"invalid new install preserves prior");Log("PASS incomplete new version preserves active game");
         await st.CommitZipAsync(zip,v2,digest,Silent,CancellationToken.None);
-        var s2=st.ReadState();Assert(s2.Previous==s1.Current&&st.GetExe(s2.Current)!=null&&st.GetExe(s2.Previous)!=null,"successful update preserves previous");Log("PASS successful update and fallback");
+        var s2=st.ReadState();Assert(s2.Previous==null&&st.GetExe(s2.Current)!=null&&!Directory.Exists(SafeIO.Child(root,s1.Current!.Slot)),"verified update removes old version");Log("PASS successful update retains only current");
         try{await st.CommitZipAsync(zip,v1,digest,Silent,CancellationToken.None);throw new Exception("downgrade accepted");}catch(IOException){}
         Assert(st.ReadState()==s2,"downgrade protection");Log("PASS downgrade protection");
-        File.Delete(st.GetExe(s2.Current)!);
-        Assert(st.Playable(st.ReadState())==s2.Previous,"local reserve fallback");Log("PASS offline reserve");
+        GameVersion.TryParse("1.2.0",out var v3);
+        // Existing marked slots: preserve user modifications and unknown files.
+        string previous=SafeIO.Child(root,s2.Current!.Slot);
+        string extra=SafeIO.Child(previous,"user-save.txt");File.WriteAllText(extra,"keep");
+        await st.CommitZipAsync(zip,v3,digest,Silent,CancellationToken.None);
+        var s3=st.ReadState();Assert(st.GetExe(s3.Current)!=null&&File.Exists(extra),"preserve user-added files");Log("PASS modified old slot left untouched");
+        string unknown=SafeIO.Child(root,"version-"+Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(unknown);File.WriteAllText(SafeIO.Child(unknown,"unknown.txt"),"keep");
+        File.Delete(extra);
+        running=true;st.PruneObsolete();Assert(Directory.Exists(previous),"running game prevents cleanup");running=false;Log("PASS running game prevents cleanup");
+        string currentExe=st.GetExe(s3.Current)!;
+        File.Delete(currentExe);
+        st.PruneObsolete();Assert(Directory.Exists(previous),"invalid current prevents cleanup");File.WriteAllText(currentExe,"test");Log("PASS invalid current prevents cleanup");
+        st.PruneObsolete();Assert(!Directory.Exists(previous)&&Directory.Exists(unknown),"only managed verified old versions removed");Log("PASS cleanup retries and ignores unknown folders");
+        // Multiple successful upgrades and staged old slot with imported marker.
+        await st.CommitZipAsync(zip,new GameVersion(1,3,0,""),digest,Silent,CancellationToken.None);
+        var s4=st.ReadState();Assert(s4.Previous==null&&!Directory.Exists(SafeIO.Child(root,s3.Current!.Slot))&&st.GetExe(s4.Current)!=null,"multiple upgrades");Log("PASS multiple upgrades");
+        await LegacyRetentionTests.RunAsync(st,root,log);
+        
         string foreign=SafeIO.Child(root,"foreign");Directory.CreateDirectory(foreign);File.WriteAllText(SafeIO.Child(foreign,"existing.txt"),"keep");
         try{_ = new InstallStore(foreign,true);throw new Exception("foreign folder accepted");}catch(IOException){}
         Assert(File.ReadAllText(SafeIO.Child(foreign,"existing.txt"))=="keep","foreign files preserved");Log("PASS refuses unrelated folder");

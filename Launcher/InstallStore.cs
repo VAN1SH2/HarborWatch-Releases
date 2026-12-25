@@ -36,17 +36,19 @@ internal static class SafeIO
         else File.Move(tmp,path);
     }
 }
-internal sealed class InstallStore
+internal sealed partial class InstallStore
 {
     const string MarkerName=".harborwatch-launcher-install";
     const string MarkerValue="HarborWatchLauncher installation format 1";
     const string StateName="installed.json";
     const long MaxExtract=8L*1024*1024*1024;
     readonly string root;
+    readonly Func<bool>? testGameRunning;
     public string Root=>root;
-    public InstallStore(string path,bool create)
+    public InstallStore(string path,bool create,Func<bool>? testGameRunning=null)
     {
         root=SafeIO.Full(path);
+        this.testGameRunning=testGameRunning;
         if(root.StartsWith(@"\\",StringComparison.Ordinal) || root.Length<4 || root.Length>180 || string.Equals(root,Path.GetPathRoot(root),StringComparison.OrdinalIgnoreCase))throw new IOException("Выберите отдельную локальную папку установки.");
         SafeIO.CheckAncestors(root);
         if(File.Exists(root))throw new IOException("Выбранный путь является файлом.");
@@ -68,7 +70,7 @@ internal sealed class InstallStore
         if(!File.Exists(StatePath))return new(null,null);
         return JsonSerializer.Deserialize<InstallState>(File.ReadAllText(StatePath)) ?? throw new InvalidDataException("Не удалось прочитать состояние установки.");
     }
-    public static bool ValidSlot(string s)=>Regex.IsMatch(s,@"^version-[0-9a-f]{32}$");
+    public static bool ValidSlot(string? s)=>s is not null && Regex.IsMatch(s,@"^version-[0-9a-f]{32}$");
     public string? GetExe(InstalledVersion? v)
     {
         if(v is null||!ValidSlot(v.Slot)||!GameVersion.TryParse(v.Version,out _)||!ReleaseFeed.ValidHash(v.Sha256))return null;
@@ -83,6 +85,7 @@ internal sealed class InstallStore
     public InstalledVersion? Playable(InstallState s) => GetExe(s.Current)!=null?s.Current:GetExe(s.Previous)!=null?s.Previous:null;
     public bool GameRunning()
     {
+        if(testGameRunning is not null)return testGameRunning();
         // Never replace an active game; even if its location is inaccessible, wait for the user to close it.
         var processes=Process.GetProcessesByName("HarborWatch");
         try{return processes.Length>0;}finally{foreach(var p in processes)p.Dispose();}
@@ -127,15 +130,17 @@ internal sealed class InstallStore
             string slot=SafeIO.Child(root,slotName);
             try
             {
-                await ExtractAsync(stream,stage,progress,ct);
+                var inventory=await ExtractAsync(stream,stage,progress,ct);
                 if(!File.Exists(SafeIO.Child(stage,"HarborWatch.exe"))||!File.Exists(SafeIO.Child(stage,"UnityPlayer.dll"))||!Directory.Exists(SafeIO.Child(stage,"HarborWatch_Data")))throw new InvalidDataException("В архиве отсутствуют обязательные файлы игры.");
                 ct.ThrowIfCancellationRequested();
                 if(GameRunning())throw new IOException("Закройте игру перед завершением обновления.");
                 SafeIO.CheckAncestors(stage);SafeIO.CheckAncestors(slot);
+                var installed=new InstalledVersion(version.ToString(),slotName,expected.ToLowerInvariant());
+                WriteSlotManifest(stage,new SlotManifest(1,installed,inventory));
                 // Install to a new slot. Old slot and its state survive all download and extraction failures.
                 Directory.Move(stage,slot);
-                var installed=new InstalledVersion(version.ToString(),slotName,expected.ToLowerInvariant());
-                SafeIO.AtomicJson(StatePath,new InstallState(installed,old));
+                SafeIO.AtomicJson(StatePath,new InstallState(installed,null));
+                PruneLocked();
                 progress.Report(new("Готово",1,1));
             }
             finally{CleanStage(stage);}
@@ -147,7 +152,7 @@ internal sealed class InstallStore
         string stem=s.Split('.')[0];
         return !Regex.IsMatch(stem,@"^(CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])$",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);
     }
-    static async Task ExtractAsync(Stream input,string stage,IProgress<TransferProgress> progress,CancellationToken ct)
+    static async Task<FileProof[]> ExtractAsync(Stream input,string stage,IProgress<TransferProgress> progress,CancellationToken ct)
     {
         using var archive=new ZipArchive(input,ZipArchiveMode.Read,true);
         if(archive.Entries.Count==0||archive.Entries.Count>50_000)throw new InvalidDataException("Неожиданное количество файлов в архиве.");
@@ -158,6 +163,7 @@ internal sealed class InstallStore
             total+=e.Length;
         }
         var files=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        List<FileProof> inventory=[];
         var all=archive.Entries;
         bool wrapped=all.All(e=>e.FullName=="HarborWatch/"||e.FullName.StartsWith("HarborWatch/",StringComparison.Ordinal));
         var buffer=new byte[131072];long last=0;
@@ -171,7 +177,7 @@ internal sealed class InstallStore
             if(wrapped){if(name=="HarborWatch/")continue;name=name["HarborWatch/".Length..];}
             if(folder)name=name[..^1];
             string[] parts=name.Split('/');
-            if(parts.Any(p=>!ValidPart(p)))throw new InvalidDataException("Недопустимое имя файла в архиве.");
+            if(parts.Any(p=>!ValidPart(p))||string.Equals(parts[0],SlotManifestName,StringComparison.OrdinalIgnoreCase))throw new InvalidDataException("Недопустимое имя файла в архиве.");
             string target=SafeIO.Child(stage,Path.Combine(parts));
             if(target.Length>240)throw new InvalidDataException("Слишком длинный путь; выберите папку ближе к корню диска.");
             if(!files.Add(target))throw new InvalidDataException("Повторяющийся путь в архиве.");
@@ -181,15 +187,18 @@ internal sealed class InstallStore
             await using var s=entry.Open();
             await using var dest=new FileStream(target,FileMode.CreateNew,FileAccess.Write,FileShare.None,131072,true);
             long count=0;
+            using var hash=IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
             while(true)
             {
-                int n=await s.ReadAsync(buffer,ct);if(n==0)break;count+=n;done+=n;
+                int n=await s.ReadAsync(buffer,ct);if(n==0)break;count+=n;done+=n;hash.AppendData(buffer,0,n);
                 if(count>entry.Length||done>MaxExtract)throw new InvalidDataException("Некорректный размер распакованного файла.");
                 await dest.WriteAsync(buffer.AsMemory(0,n),ct);
                 if(done-last>=512*1024){progress.Report(new("Установка",done,total));last=done;}
             }
             if(count!=entry.Length)throw new InvalidDataException("Файл распакован не полностью.");
+            inventory.Add(new FileProof(string.Join("/",parts),count,Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant()));
         }
+        return inventory.ToArray();
     }
     void CleanStage(string stage)
     {
