@@ -10,6 +10,12 @@ internal static class Program
     [STAThread]
     static void Main(string[] args)
     {
+        if(args.Length==5 && args[0]=="--shortcut-test")
+        {
+            try{DesktopShortcut.Test(args[1],args[2],args[3],args[4]);Environment.ExitCode=0;}
+            catch(Exception e){File.AppendAllText(args[2],e.ToString());Environment.ExitCode=1;}
+            return;
+        }
         if(args.Length==3 && args[0]=="--smoke-ui")
         {
             ApplicationConfiguration.Initialize();
@@ -53,12 +59,15 @@ internal sealed class LauncherForm : Form
     InstallStore? store;
     CancellationTokenSource? active;
     bool closing;
+    readonly bool smokeMode;
     public bool IsBusy=>active is not null;
     public bool ReadyForPlay=>play.Enabled;
     public string CurrentStatus=>status.Text;
     public LauncherForm(string? smokeRoot=null)
     {
+        smokeMode=smokeRoot!=null;
         Text="HarborWatch Launcher";StartPosition=FormStartPosition.CenterScreen;
+        if(Environment.ProcessPath is string exePath) Icon=System.Drawing.Icon.ExtractAssociatedIcon(exePath);
         ClientSize=new Size(680,460);MinimumSize=new Size(620,480);
         Font=new Font("Segoe UI",10);BackColor=Navy;ForeColor=Cream;
         AutoScaleMode=AutoScaleMode.Dpi;
@@ -68,7 +77,7 @@ internal sealed class LauncherForm : Form
         Controls.Add(grid);
         var head=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=2,Margin=new(0)};
         head.RowStyles.Add(new(SizeType.Absolute,49));head.RowStyles.Add(new(SizeType.Percent,100));head.Controls.Add(title,0,0);head.Controls.Add(subtitle,0,1);grid.Controls.Add(head,0,0);
-        SetLabel(title,"HARBORWATCH",26,Accent,true);SetLabel(subtitle,"МОРСКОЕ ПРИКЛЮЧЕНИЕ  •  ЛАУНЧЕР 1.0",10,Muted,true);
+        SetLabel(title,"HARBORWATCH",26,Accent,true);SetLabel(subtitle,"МОРСКОЕ ПРИКЛЮЧЕНИЕ  •  ЛАУНЧЕР 1.0.1",10,Muted,true);
         var loc=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,BackColor=PanelColor,Padding=new(12,4,8,4)};
         loc.ColumnStyles.Add(new(SizeType.Percent,100));loc.ColumnStyles.Add(new(SizeType.Absolute,126));
         SetLabel(location,"Папка игры не выбрана",10,Cream);location.AutoEllipsis=true;
@@ -174,7 +183,9 @@ internal sealed class LauncherForm : Form
             status.Text="Проверяю версию на GitHub";detail.Text="Не требуется вход в GitHub или установка Unity.";
             var s=store.ReadState();
             using var feed=new ReleaseFeed();
-            var latest=await feed.LatestAsync(ct);
+            using var checkDeadline=CancellationTokenSource.CreateLinkedTokenSource(ct);
+            checkDeadline.CancelAfter(TimeSpan.FromSeconds(15));
+            var latest=await feed.LatestAsync(checkDeadline.Token);
             var installed=store.Playable(s);
             if(installed!=null&&GameVersion.TryParse(installed.Version,out var installedVersion)&&installedVersion.CompareTo(latest.Version)>=0)
             {status.Text="Установлена актуальная версия";detail.Text=$"Последняя опубликованная сборка: {latest.Version}. Можно играть.";bar.Style=ProgressBarStyle.Continuous;bar.Value=1000;return;}
@@ -184,12 +195,27 @@ internal sealed class LauncherForm : Form
             await Task.Run(()=>store.UpdateAsync(latest,feed,progress,ct),ct);
             status.Text="Игра готова";detail.Text=$"Версия {latest.Version} установлена. Приятного плавания!";bar.Style=ProgressBarStyle.Continuous;bar.Value=1000;
         }
+        catch(OperationCanceledException) when(!ct.IsCancellationRequested)
+        {status.Text="GitHub не отвечает";detail.Text="Не удалось проверить обновления. Установленная игра доступна офлайн.";bar.Value=0;}
         catch(OperationCanceledException){status.Text="Загрузка отменена";detail.Text="Предыдущая версия сохранена.";bar.Value=0;}
         catch(Exception e){ShowError(e);bar.Value=0;}
         finally
         {
             active.Dispose();active=null;bar.Style=ProgressBarStyle.Continuous;
-            SetBusy(false);if(closing)Close();
+            SetBusy(false);
+            if(!closing&&!smokeMode&&play.Enabled)
+            {
+                try
+                {
+                    var shortcut=DesktopShortcut.EnsureCurrent();
+                    detail.Text+="\nЯрлык «"+Path.GetFileNameWithoutExtension(shortcut.Shortcut)+"» на рабочем столе готов.";
+                }
+                catch(Exception ex)
+                {
+                    detail.Text+="\nНе удалось создать ярлык: "+ex.Message;
+                }
+            }
+            if(closing)Close();
         }
     }
 }
