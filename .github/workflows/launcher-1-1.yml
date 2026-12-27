@@ -1,0 +1,42 @@
+name: Publish HarborWatch Launcher 1.1.0
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/launcher-1-1.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  launcher:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Build and verify Windows x64 launcher
+        shell: pwsh
+        run: |
+          dotnet publish Launcher/HarborWatchLauncher.csproj -c Release -o output
+          if ($LASTEXITCODE) { throw 'Launcher build failed' }
+          $exe = (Resolve-Path 'output/HarborWatchLauncher.exe').Path
+          if ((Get-Item $exe).VersionInfo.ProductVersion -notmatch '^1\.1\.0(\+|$)') { throw 'Unexpected version' }
+          $log = Join-Path $env:RUNNER_TEMP 'test.log'
+          $root = Join-Path $env:RUNNER_TEMP 'hw-launcher-check'
+          $process = Start-Process -FilePath $exe -ArgumentList @('--self-test', ('"'+$root+'"'), ('"'+$log+'"')) -Wait -PassThru -WindowStyle Hidden
+          Get-Content -LiteralPath $log
+          if ($process.ExitCode -ne 0 -or !(Select-String -LiteralPath $log -SimpleMatch 'PASS private feed' -Quiet)) { throw 'Self-test failed' }
+          $hash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          [IO.File]::WriteAllText($exe+'.sha256', "$hash  HarborWatchLauncher.exe`n", [Text.Encoding]::ASCII)
+      - name: Publish launcher only
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create launcher-v1.1.0 output/HarborWatchLauncher.exe output/HarborWatchLauncher.exe.sha256 --target "$env:GITHUB_SHA" --latest=false --title 'HarborWatch Launcher 1.1.0' --notes 'Добавлен Steam Test с отдельной установкой и обновлением из закрытой папки. Основной канал продолжает получать игру с GitHub. Тестовая игра в этот выпуск не входит.'

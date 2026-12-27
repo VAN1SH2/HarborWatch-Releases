@@ -8,7 +8,7 @@ namespace HarborWatchLauncher;
 
 internal sealed record InstalledVersion(string Version,string Slot,string Sha256);
 internal sealed record InstallState(InstalledVersion? Current,InstalledVersion? Previous);
-internal sealed record Settings(string Root);
+internal sealed record Settings(string Root, string? PrivateFeed=null, bool TestSelected=false);
 internal static class SafeIO
 {
     public static string Full(string path)=>Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
@@ -43,12 +43,14 @@ internal sealed partial class InstallStore
     const string StateName="installed.json";
     const long MaxExtract=8L*1024*1024*1024;
     readonly string root;
+    readonly bool playtest;
     readonly Func<bool>? testGameRunning;
     public string Root=>root;
-    public InstallStore(string path,bool create,Func<bool>? testGameRunning=null)
+    public InstallStore(string path,bool create,Func<bool>? testGameRunning=null,bool playtest=false)
     {
         root=SafeIO.Full(path);
         this.testGameRunning=testGameRunning;
+        this.playtest=playtest;
         if(root.StartsWith(@"\\",StringComparison.Ordinal) || root.Length<4 || root.Length>180 || string.Equals(root,Path.GetPathRoot(root),StringComparison.OrdinalIgnoreCase))throw new IOException("Выберите отдельную локальную папку установки.");
         SafeIO.CheckAncestors(root);
         if(File.Exists(root))throw new IOException("Выбранный путь является файлом.");
@@ -80,7 +82,18 @@ internal sealed partial class InstallStore
         string data=SafeIO.Child(slot,"HarborWatch_Data");
         string unity=SafeIO.Child(slot,"UnityPlayer.dll");
         SafeIO.CheckAncestors(exe);SafeIO.CheckAncestors(data);SafeIO.CheckAncestors(unity);
-        return File.Exists(exe)&&File.Exists(unity)&&Directory.Exists(data) ? exe : null;
+        return File.Exists(exe)&&File.Exists(unity)&&Directory.Exists(data)&&MatchesChannel(slot,v.Version) ? exe : null;
+    }
+    bool MatchesChannel(string slot,string version)
+    {
+        string marker=SafeIO.Child(slot,"HarborWatch.playtest");
+        SafeIO.CheckAncestors(marker);
+        if(!playtest)return !File.Exists(marker);
+        if(!File.Exists(marker)||new FileInfo(marker).Length>90||File.ReadAllText(marker)!=version)return false;
+        string sdk=SafeIO.Child(slot,"HarborWatch_Data/Plugins/x86_64/steam_api64.dll");
+        string binding=SafeIO.Child(slot,"HarborWatch_Data/Managed/com.rlabrecque.steamworks.net.dll");
+        SafeIO.CheckAncestors(sdk);SafeIO.CheckAncestors(binding);
+        return File.Exists(sdk)&&File.Exists(binding);
     }
     public InstalledVersion? Playable(InstallState s) => GetExe(s.Current)!=null?s.Current:GetExe(s.Previous)!=null?s.Previous:null;
     public bool GameRunning()
@@ -135,6 +148,7 @@ internal sealed partial class InstallStore
                 ct.ThrowIfCancellationRequested();
                 if(GameRunning())throw new IOException("Закройте игру перед завершением обновления.");
                 SafeIO.CheckAncestors(stage);SafeIO.CheckAncestors(slot);
+                if(!MatchesChannel(stage,version.ToString()))throw new InvalidDataException("Сборка не соответствует выбранному каналу.");
                 var installed=new InstalledVersion(version.ToString(),slotName,expected.ToLowerInvariant());
                 WriteSlotManifest(stage,new SlotManifest(1,installed,inventory));
                 // Install to a new slot. Old slot and its state survive all download and extraction failures.
