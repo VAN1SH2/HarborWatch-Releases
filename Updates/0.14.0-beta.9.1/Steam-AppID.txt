@@ -1,0 +1,18 @@
+HarborWatch: optional Steam networking
+
+For a friends session, select Steam for friends once in Launcher 1.2.0 or newer.
+Launch through the launcher with Steam open. No manual configuration is required.
+A registered AppID takes priority over this optional local mode.
+
+If the release has no configured AppID or launcher profile, Steam is OFF by default. In that case, launch once to create an empty SteamAppID.txt in:
+%USERPROFILE%\AppData\LocalLow\Harbor Watch\Огни бухты\SteamAppID.txt
+
+After obtaining your own registered Steam AppID, enter only that number in the file
+and restart the game with Steam running and an account authorized for the app.
+Use only the AppID registered for HarborWatch; do not enter another application's ID.
+The file is kept outside the install directory and survives launcher updates.
+Empty the file to disable Steam in a neutral build. In a release with a registered bundled AppID the game uses that ID instead. Relay, Direct P2P, LAN, and Solo remain usable.
+This build does not provide a Steam license or an AppID. Steamworks functions
+require proper Steamworks application permissions. Native runtime from Valve
+Steamworks SDK 1.65 redistributable_bin/win64; managed bindings Steamworks.NET
+2025.165.0, MIT notice included.

@@ -1,9 +1,8 @@
-name: Verify HarborWatch Launcher 1.2.0
+name: Release shared game and Launcher 1.2.0
 on:
   push:
     branches: [main]
     paths: ['.github/workflows/launcher-1-1.yml']
-  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -12,7 +11,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 15
     permissions:
-      contents: read
+      contents: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -34,12 +33,57 @@ jobs:
           if ($process.ExitCode -ne 0 -or !(Select-String -LiteralPath $log -SimpleMatch 'PASS shared install' -Quiet)) { throw 'Self-test failed' }
           $hash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
           [IO.File]::WriteAllText($exe+'.sha256', "$hash  HarborWatchLauncher.exe`n", [Text.Encoding]::ASCII)
+      - name: Assemble and verify shared Windows player
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $work=Join-Path $env:RUNNER_TEMP 'shared-player'
+          $base=Join-Path $env:RUNNER_TEMP 'base.zip'
+          $archive='Updates/0.14.0-beta.9.1/Runtime.zip'
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne '4e29a3d0a22a81b0fb55705be17ee17e764428e4a9db9678bb65c59ce11e0b1f') { throw 'Unexpected runtime package' }
+          Invoke-WebRequest -Uri 'https://github.com/VAN1SH2/HarborWatch-Releases/releases/download/v0.14.0-beta.9/HarborWatch-0.14.0-beta.9-Windows-x64.zip' -OutFile $base
+          if ((Get-FileHash $base -Algorithm SHA256).Hash -ne 'ec44e9581e5440d6d2218331f0682617d91479064ccd28301703d47101457cf7') { throw 'Unexpected base player' }
+          [IO.Compression.ZipFile]::ExtractToDirectory($base,$work)
+          $player=Join-Path $work 'HarborWatch'
+          $runtime=Join-Path $env:RUNNER_TEMP 'runtime'
+          [IO.Compression.ZipFile]::ExtractToDirectory((Resolve-Path $archive).Path,$runtime)
+          $dll=Join-Path $runtime 'Assembly-CSharp.dll'
+          if ((Get-FileHash $dll -Algorithm SHA256).Hash -ne '800ac63b9674f3b7e77a7c2ac0d5bcdfe8f6b413cb398f30a30e8926c86e2bba') { throw 'Unexpected assembly' }
+          Copy-Item $dll (Join-Path $player 'HarborWatch_Data/Managed/Assembly-CSharp.dll') -Force
+          Copy-Item 'Updates/0.14.0-beta.9.1/Steam-AppID.txt' $player -Force
+          $name='HarborWatch-0.14.0-beta.9.1-Windows-x64.zip'
+          $zip=Join-Path (Get-Location).Path $name
+          [IO.Compression.ZipFile]::CreateFromDirectory($work,$zip)
+          $hash=(Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          [IO.File]::WriteAllText($zip+'.sha256', "$hash  $name`n", [Text.Encoding]::ASCII)
+      - name: Publish shared Windows game
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create v0.14.0-beta.9.1 HarborWatch-0.14.0-beta.9.1-Windows-x64.zip HarborWatch-0.14.0-beta.9.1-Windows-x64.zip.sha256 --target "$env:GITHUB_SHA" --prerelease --title 'HarborWatch 0.14.0-beta.9.1' --notes 'Общее обновление для всех игроков на основе Windows-версии beta.9. Лаунчер 1.2.0 запоминает выбор Steam для друзей независимо от обновлений. Изменения коснулись кода, движок и ресурсы сохранены.'
+          if ($LASTEXITCODE) { throw 'Game upload failed' }
       - name: Test installation from official GitHub releases
         shell: pwsh
         run: |
           $exe = (Resolve-Path 'output/HarborWatchLauncher.exe').Path
+          Start-Sleep -Seconds 6
           $log = Join-Path $env:RUNNER_TEMP 'live.log'
           $root = Join-Path $env:RUNNER_TEMP 'hw-live'
           $process = Start-Process -FilePath $exe -ArgumentList @('--integration-test', ('"'+$root+'"'), ('"'+$log+'"')) -Wait -PassThru -WindowStyle Hidden
           Get-Content -LiteralPath $log
           if ($process.ExitCode -ne 0) { throw 'Live installation failed' }
+          if (!(Select-String -LiteralPath $log -SimpleMatch 'LIVE release 0.14.0-beta.9.1 ' -Quiet)) { throw 'Wrong game version' }
+          $slot=(Get-Content -LiteralPath (Join-Path $root 'installed.json') -Raw | ConvertFrom-Json).Current.Slot
+          $installed=Join-Path $root $slot
+          $dll=Join-Path $installed 'HarborWatch_Data/Managed/Assembly-CSharp.dll'
+          if ((Get-FileHash $dll -Algorithm SHA256).Hash -ne '800ac63b9674f3b7e77a7c2ac0d5bcdfe8f6b413cb398f30a30e8926c86e2bba') { throw 'Incorrect installed runtime' }
+          if ((Test-Path (Join-Path $installed 'HarborWatch.playtest')) -or (Test-Path (Join-Path $installed 'steam_appid.txt'))) { throw 'Old profile in download' }
+          Write-Host 'PASS installed shared runtime'
+      - name: Publish launcher
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create launcher-v1.2.0 output/HarborWatchLauncher.exe output/HarborWatchLauncher.exe.sha256 --target "$env:GITHUB_SHA" --latest=false --title 'HarborWatch Launcher 1.2.0' --notes 'Одна установка для всех режимов. Для игры с друзьями запустите Steam, один раз включите «Steam для друзей (Spacewar)» и нажмите «Играть». Лаунчер сам скачивает общие обновления. Выбор из Steam Test 1.1.0 переносится автоматически.'
+          if ($LASTEXITCODE) { throw 'Launcher upload failed' }
