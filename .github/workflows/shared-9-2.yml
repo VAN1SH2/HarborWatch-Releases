@@ -1,0 +1,115 @@
+name: Ship Windows beta.9.2 with Steam startup
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/shared-9-2.yml']
+permissions:
+  contents: read
+jobs:
+  launcher:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Build and verify Windows x64 launcher
+        shell: pwsh
+        run: |
+          dotnet publish Launcher/HarborWatchLauncher.csproj -c Release -o output
+          if ($LASTEXITCODE) { throw 'Launcher build failed' }
+          $exe = (Resolve-Path 'output/HarborWatchLauncher.exe').Path
+          if ((Get-Item $exe).VersionInfo.ProductVersion -notmatch '^1\.2\.0(\+|$)') { throw 'Unexpected version' }
+          $log = Join-Path $env:RUNNER_TEMP 'test.log'
+          $root = Join-Path $env:RUNNER_TEMP 'hw-launcher-check'
+          $process = Start-Process -FilePath $exe -ArgumentList @('--self-test', ('"'+$root+'"'), ('"'+$log+'"')) -Wait -PassThru -WindowStyle Hidden
+          Get-Content -LiteralPath $log
+          if ($process.ExitCode -ne 0 -or !(Select-String -LiteralPath $log -SimpleMatch 'PASS shared install' -Quiet)) { throw 'Self-test failed' }
+          $hash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          [IO.File]::WriteAllText($exe+'.sha256', "$hash  HarborWatchLauncher.exe`n", [Text.Encoding]::ASCII)
+      - name: Assemble and verify shared Windows player
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $work=Join-Path $env:RUNNER_TEMP 'shared-player'
+          $base=Join-Path $env:RUNNER_TEMP 'base.zip'
+          $archive='Updates/0.14.0-beta.9.2/Runtime.zip'
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne '2f7028de821fce968ced1b358943c29ca4750cae77ab35a6d87cfd84e2aafdd2') { throw 'Unexpected runtime package' }
+          Invoke-WebRequest -Uri 'https://github.com/VAN1SH2/HarborWatch-Releases/releases/download/v0.14.0-beta.9/HarborWatch-0.14.0-beta.9-Windows-x64.zip' -OutFile $base
+          if ((Get-FileHash $base -Algorithm SHA256).Hash -ne 'ec44e9581e5440d6d2218331f0682617d91479064ccd28301703d47101457cf7') { throw 'Unexpected base player' }
+          [IO.Compression.ZipFile]::ExtractToDirectory($base,$work)
+          $player=Join-Path $work 'HarborWatch'
+          $runtime=Join-Path $env:RUNNER_TEMP 'runtime'
+          [IO.Compression.ZipFile]::ExtractToDirectory((Resolve-Path $archive).Path,$runtime)
+          $dll=Join-Path $runtime 'Assembly-CSharp.dll'
+          if ((Get-FileHash $dll -Algorithm SHA256).Hash -ne 'bc6c886c902988097f05714d75dacdfdad5afca7a317a1b633d7dbde7f66a553') { throw 'Unexpected assembly' }
+          $boot=Join-Path $runtime 'HarborWatch.exe'
+          if ((Get-FileHash $boot -Algorithm SHA256).Hash -ne '3a64a84f094591efe2bab4f6748648d5f4b611d26dd7d361da62379bdde2f694') { throw 'Unexpected player entry' }
+          Copy-Item $boot (Join-Path $player 'HarborWatch.exe') -Force
+          Copy-Item $dll (Join-Path $player 'HarborWatch_Data/Managed/Assembly-CSharp.dll') -Force
+          Copy-Item 'Updates/0.14.0-beta.9.1/Steam-AppID.txt' $player -Force
+          $name='HarborWatch-0.14.0-beta.9.2-Windows-x64.zip'
+          $zip=Join-Path (Get-Location).Path $name
+          [IO.Compression.ZipFile]::CreateFromDirectory($work,$zip)
+          $hash=(Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          [IO.File]::WriteAllText($zip+'.sha256', "$hash  $name`n", [Text.Encoding]::ASCII)
+          $log=Join-Path $env:RUNNER_TEMP 'final-game.log'
+          $proc=Start-Process -FilePath (Join-Path $player 'HarborWatch.exe') -ArgumentList @('-batchmode','-nographics','-harbor-smoke','solo','-logFile',('"'+$log+'"')) -WorkingDirectory $player -PassThru -WindowStyle Hidden
+          try {
+            for($i=0;$i -lt 160;$i++) {
+              Start-Sleep -Milliseconds 250
+              if ($proc.HasExited -or ((Test-Path $log) -and (Select-String -Path $log -SimpleMatch 'HARBOR_FIRST_PERSON_AIM_OK' -Quiet))) {break}
+            }
+          } finally { if(!$proc.HasExited){$proc.Kill();$proc.WaitForExit()} }
+          if(!(Test-Path $log) -or !(Select-String -Path $log -SimpleMatch 'HARBOR_FIRST_PERSON_AIM_OK' -Quiet) -or (Select-String -Path $log -Pattern 'Exception:|Failed to load assembly|could not be loaded|HARBOR_SMOKE_TIMEOUT' -Quiet)) {throw 'Final package smoke failed'}
+          Write-Host 'PASS final player start'
+          # Exercise the non-batch Windows startup in an environment without a Steam login.
+          $env:HARBORWATCH_STEAM_PROFILE='friends-v1'
+          $log=Join-Path $env:RUNNER_TEMP 'clientless.log'
+          $game=Start-Process -FilePath (Join-Path $player 'HarborWatch.exe') -ArgumentList @('-screen-fullscreen','0','-screen-width','960','-screen-height','540','-force-d3d11','-logFile',('"'+$log+'"')) -WorkingDirectory $player -PassThru -WindowStyle Hidden
+          try {
+            for($i=0;$i -lt 100;$i++) {
+              Start-Sleep -Milliseconds 250
+              if ($game.HasExited -or ((Test-Path $log) -and (Select-String -Path $log -SimpleMatch 'HARBOR_STARTUP' -Quiet))) {break}
+            }
+          } finally {
+            if(!$game.HasExited){$game.Kill();$game.WaitForExit()}
+            Remove-Item Env:HARBORWATCH_STEAM_PROFILE
+          }
+          if(Test-Path $log){
+            Select-String -Path $log -Pattern 'HARBOR_STARTUP|GfxDevice|Direct3D|Failed to initialize graphics'
+            if(Select-String -Path $log -Pattern 'steamBeforeGraphics=(skipped|legacy)' -Quiet){throw 'Missed Steam startup'}
+          }
+          if(Test-Path (Join-Path $player 'steam_appid.txt')){throw 'Unexpected Steam file'}
+          if((Get-FileHash $boot).Hash -ne (Get-FileHash (Join-Path $player 'HarborWatch.exe')).Hash){throw 'Wrong executable'}
+      - name: Publish shared Windows game
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create v0.14.0-beta.9.2 HarborWatch-0.14.0-beta.9.2-Windows-x64.zip HarborWatch-0.14.0-beta.9.2-Windows-x64.zip.sha256 --target "$env:GITHUB_SHA" --prerelease --title 'HarborWatch 0.14.0-beta.9.2' --notes 'Обновитесь всей командой через лаунчер 1.2.0. В режиме Steam для друзей клиент Steam запускайте до игры. Добавлены ранний запуск Steamworks до загрузки графики, приём приглашений в меню и надёжный канал Steam Networking Messages. Новая версия сети несовместима с beta.9.1.'
+          if ($LASTEXITCODE) { throw 'Game upload failed' }
+      - name: Test installation from official GitHub releases
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path 'output/HarborWatchLauncher.exe').Path
+          Start-Sleep -Seconds 6
+          $log = Join-Path $env:RUNNER_TEMP 'live.log'
+          $root = Join-Path $env:RUNNER_TEMP 'hw-live'
+          $process = Start-Process -FilePath $exe -ArgumentList @('--integration-test', ('"'+$root+'"'), ('"'+$log+'"')) -Wait -PassThru -WindowStyle Hidden
+          Get-Content -LiteralPath $log
+          if ($process.ExitCode -ne 0) { throw 'Live installation failed' }
+          if (!(Select-String -LiteralPath $log -SimpleMatch 'LIVE release 0.14.0-beta.9.2 ' -Quiet)) { throw 'Wrong game version' }
+          $slot=(Get-Content -LiteralPath (Join-Path $root 'installed.json') -Raw | ConvertFrom-Json).Current.Slot
+          $installed=Join-Path $root $slot
+          $dll=Join-Path $installed 'HarborWatch_Data/Managed/Assembly-CSharp.dll'
+          if ((Get-FileHash $dll -Algorithm SHA256).Hash -ne 'bc6c886c902988097f05714d75dacdfdad5afca7a317a1b633d7dbde7f66a553') { throw 'Incorrect installed runtime' }
+          if ((Test-Path (Join-Path $installed 'HarborWatch.playtest')) -or (Test-Path (Join-Path $installed 'steam_appid.txt'))) { throw 'Old profile in download' }
+          if ((Get-FileHash (Join-Path $installed 'HarborWatch.exe')).Hash -ne '3a64a84f094591efe2bab4f6748648d5f4b611d26dd7d361da62379bdde2f694') { throw 'Incorrect installed Windows entry' }
+          Write-Host 'PASS installed shared runtime and executable'
