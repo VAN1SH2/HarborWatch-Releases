@@ -63,11 +63,8 @@ internal sealed class LauncherForm : Form
     readonly ProgressBar bar=new();
     readonly string configPath=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"HarborWatchLauncher","settings.json");
     InstallStore? store;
-    readonly CheckBox testChannel=new(){Text="Steam Test",AutoSize=true,Anchor=AnchorStyles.Left};
-    readonly Button feedFolder=new();
-    string? normalRoot,privateFeed;
-    bool switching;
-    bool IsTest=>testChannel.Checked;
+    readonly CheckBox friends=new(){Text="Steam для друзей (Spacewar)",AutoSize=true,Anchor=AnchorStyles.Right};
+    bool restoring;
     CancellationTokenSource? active;
     bool closing;
     readonly bool smokeMode;
@@ -88,7 +85,7 @@ internal sealed class LauncherForm : Form
         Controls.Add(grid);
         var head=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=2,Margin=new(0)};
         head.RowStyles.Add(new(SizeType.Absolute,49));head.RowStyles.Add(new(SizeType.Percent,100));head.Controls.Add(title,0,0);head.Controls.Add(subtitle,0,1);grid.Controls.Add(head,0,0);
-        SetLabel(title,"HARBORWATCH",26,Accent,true);SetLabel(subtitle,"МОРСКОЕ ПРИКЛЮЧЕНИЕ  •  ЛАУНЧЕР 1.1.0",10,Muted,true);
+        SetLabel(title,"HARBORWATCH",26,Accent,true);SetLabel(subtitle,"МОРСКОЕ ПРИКЛЮЧЕНИЕ  •  ЛАУНЧЕР 1.2.0",10,Muted,true);
         var loc=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,BackColor=PanelColor,Padding=new(12,4,8,4)};
         loc.ColumnStyles.Add(new(SizeType.Percent,100));loc.ColumnStyles.Add(new(SizeType.Absolute,126));
         SetLabel(location,"Папка игры не выбрана",10,Cream);location.AutoEllipsis=true;
@@ -103,23 +100,31 @@ internal sealed class LauncherForm : Form
         var actions=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=3,RowCount=1,Margin=new(0)};
         actions.ColumnStyles.Add(new(SizeType.Percent,48));actions.ColumnStyles.Add(new(SizeType.Percent,35));actions.ColumnStyles.Add(new(SizeType.Percent,17));
         StyleButton(play,"ИГРАТЬ",true);StyleButton(update,"Проверить обновления",false);StyleButton(cancel,"Отмена",false);
-        play.Click+=(_,_)=>{try{if(store?.GameRunning()==true){status.Text="HarborWatch уже запущен";return;}store?.Play();status.Text="Игра запущена";}catch(Exception e){ShowError(e);}};
+        play.Click+=(_,_)=>{try{if(store?.GameRunning()==true){status.Text="HarborWatch уже запущен";return;}store?.Play(friends.Checked);status.Text="Игра запущена";}catch(Exception e){ShowError(e);}};
         update.Click+=async(_,_)=>{if(store==null)await ChooseAsync();else await RefreshAsync();};
         cancel.Click+=(_,_)=>active?.Cancel();
         actions.Controls.Add(play,0,0);actions.Controls.Add(update,1,0);actions.Controls.Add(cancel,2,0);grid.Controls.Add(actions,0,5);
         var footer=new LinkLabel{Text="Официальные релизы на GitHub  ↗",Dock=DockStyle.Fill,LinkColor=Muted,ActiveLinkColor=Accent,VisitedLinkColor=Muted,TextAlign=ContentAlignment.MiddleLeft,Padding=new(4,6,0,0)};
         footer.LinkClicked+=(_,_)=>Process.Start(new ProcessStartInfo("https://github.com/VAN1SH2/HarborWatch-Releases/releases"){UseShellExecute=true});
-        var channels=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=3,RowCount=1,Margin=new(0)};
-        channels.ColumnStyles.Add(new(SizeType.Percent,100));
-        channels.ColumnStyles.Add(new(SizeType.Absolute,128));
-        channels.ColumnStyles.Add(new(SizeType.Absolute,152));
-        channels.Controls.Add(footer,0,0);channels.Controls.Add(testChannel,1,0);
-        StyleButton(feedFolder,"Папка теста…",false);channels.Controls.Add(feedFolder,2,0);
-        grid.Controls.Add(channels,0,6);
-        testChannel.CheckedChanged+=async(_,_)=>{if(!switching)await SwitchChannelAsync();};
-        feedFolder.Click+=async(_,_)=>{
-            try{if(SelectFeed()){SaveSettings();if(store==null)await ChooseAsync();else await RefreshAsync();}}
-            catch(Exception ex){ShowError(ex);}
+        var bottom=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,RowCount=1,Margin=new(0)};
+        bottom.ColumnStyles.Add(new(SizeType.Percent,100));
+        bottom.ColumnStyles.Add(new(SizeType.AutoSize));
+        bottom.Controls.Add(footer,0,0);bottom.Controls.Add(friends,1,0);
+        grid.Controls.Add(bottom,0,6);
+        friends.CheckedChanged+=(_,_)=>{
+            if(restoring || store==null || smokeMode)return;
+            try
+            {
+                SaveSettings(store.Root);
+                detail.Text=friends.Checked
+                    ?"Выбор сохранён. Открой Steam и запусти игру через лаунчер."
+                    :"Обычный запуск. Установка и обновления игры остаются общими.";
+            }
+            catch(Exception e)
+            {
+                restoring=true;friends.Checked=!friends.Checked;restoring=false;
+                ShowError(e);
+            }
         };
         SetBusy(false);
         if(smokeRoot!=null)
@@ -146,57 +151,31 @@ internal sealed class LauncherForm : Form
             var saved=JsonSerializer.Deserialize<Settings>(File.ReadAllText(configPath));
             if(saved is not null)
             {
-                normalRoot=SafeIO.Full(saved.Root);privateFeed=saved.PrivateFeed;
-                switching=true;testChannel.Checked=saved.TestSelected && !string.IsNullOrEmpty(privateFeed);switching=false;
-                store=OpenStore(normalRoot,false);SetBusy(false);
+                restoring=true;friends.Checked=saved.TestSelected;restoring=false;
+                // 1.1 recorded the normal root even for a test-only installation.
+                // Never read from, write to or delete its sibling or old feed.
+                store=new InstallStore(saved.Root,true);
+                SetBusy(false);
             }
         }
         catch(Exception e){store=null;ShowError(e);}
     }
-    InstallStore OpenStore(string normal,bool create)
-        =>new(IsTest ? normal+"-SteamTest" : normal,create,playtest:IsTest);
-    void SaveSettings()
+    void SaveSettings(string root)
     {
-        if(normalRoot==null)return;
         Directory.CreateDirectory(Path.GetDirectoryName(configPath)!);
-        SafeIO.AtomicJson(configPath,new Settings(normalRoot,privateFeed,IsTest));
-    }
-    bool SelectFeed()
-    {
-        using var dlg=new FolderBrowserDialog{Description="Выбери доверенную папку от автора игры с тестовыми ZIP и SHA-256. При запуске лаунчер проверит обновления.",UseDescriptionForTitle=true};
-        if(dlg.ShowDialog(this)!=DialogResult.OK)return false;
-        privateFeed=dlg.SelectedPath;return true;
-    }
-    async Task SwitchChannelAsync()
-    {
-        bool previous=!IsTest;
-        var prior=store;
-        try
-        {
-            if(IsTest && privateFeed==null && !SelectFeed())
-            {switching=true;testChannel.Checked=previous;switching=false;SetBusy(false);return;}
-            if(normalRoot==null){await ChooseAsync();return;}
-            store=OpenStore(normalRoot,true);
-            SaveSettings();SetBusy(false);
-            await RefreshAsync();
-        }
-        catch(Exception e)
-        {
-            store=prior;switching=true;testChannel.Checked=previous;switching=false;SetBusy(false);ShowError(e);
-        }
+        SafeIO.AtomicJson(configPath,new Settings(root,friends.Checked));
     }
     async Task ChooseAsync()
     {
         if(active!=null)return;
-        using var dlg=new FolderBrowserDialog{Description=IsTest?"Выбери родительскую папку для установки HarborWatch-SteamTest.":"Выбери родительскую папку для установки HarborWatch.",UseDescriptionForTitle=true,
+        using var dlg=new FolderBrowserDialog{Description="Выбери родительскую папку для установки HarborWatch.",UseDescriptionForTitle=true,
             SelectedPath=store is null?Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData):Path.GetDirectoryName(store.Root)!};
         if(dlg.ShowDialog(this)!=DialogResult.OK){SetBusy(false);return;}
         try
         {
             string target=Path.Combine(dlg.SelectedPath,"HarborWatch");
-            var selected=OpenStore(target,true);
-            normalRoot=SafeIO.Full(target);
-            SaveSettings();
+            var selected=new InstallStore(target,true);
+            SaveSettings(selected.Root);
             store=selected;
             await RefreshAsync();
         }
@@ -204,7 +183,7 @@ internal sealed class LauncherForm : Form
     }
     void SetBusy(bool busy)
     {
-        testChannel.Enabled=!busy;feedFolder.Enabled=IsTest&&!busy;
+        friends.Enabled=!busy;
         choose.Enabled=!busy;update.Enabled=!busy;cancel.Enabled=busy;
         location.Text=store?.Root??"Папка игры не выбрана";update.Text=store==null?"Установить":"Проверить обновления";
         try
@@ -239,19 +218,6 @@ internal sealed class LauncherForm : Form
         active=new();var ct=active.Token;SetBusy(true);bar.Style=ProgressBarStyle.Marquee;
         try
         {
-            if(IsTest)
-            {
-                if(string.IsNullOrEmpty(privateFeed))throw new IOException("Сначала выбери папку теста.");
-                status.Text="Проверяю Steam Test";detail.Text=privateFeed;
-                var pkg=await Task.Run(()=>PrivatePackage.Latest(privateFeed!,ct),ct);
-                var current=store.Playable(store.ReadState());
-                if(current!=null && GameVersion.TryParse(current.Version,out var testVersion) && testVersion.CompareTo(pkg.Version)>=0)
-                {status.Text="Steam Test готов";detail.Text="Открой Steam перед запуском. Приглашения принимаются в главном меню.";bar.Value=1000;return;}
-                if(store.GameRunning())throw new IOException("Закройте HarborWatch для установки тестовой версии.");
-                var delivery=new Progress<TransferProgress>(Report);
-                await Task.Run(()=>store.InstallPrivateAsync(pkg,delivery,ct),ct);
-                status.Text="Steam Test установлен";detail.Text="Открой Steam и нажми «Играть».";return;
-            }
             status.Text="Проверяю версию на GitHub";detail.Text="Не требуется вход в GitHub или установка Unity.";
             var s=store.ReadState();
             using var feed=new ReleaseFeed();
@@ -368,26 +334,25 @@ internal static class TestRunner
         await st.CommitZipAsync(zip,new GameVersion(1,3,0,""),digest,Silent,CancellationToken.None);
         var s4=st.ReadState();Assert(s4.Previous==null&&!Directory.Exists(SafeIO.Child(root,s3.Current!.Slot))&&st.GetExe(s4.Current)!=null,"multiple upgrades");Log("PASS multiple upgrades");
         await LegacyRetentionTests.RunAsync(st,root,log);
-        string feedRoot=SafeIO.Child(root,"test-feed");
-        Directory.CreateDirectory(feedRoot);
-        string pkg=SafeIO.Child(feedRoot,"HarborWatch-Playtest-1.0.0-Windows-x64.zip");
-        Fixture(pkg);
-        using(var z=ZipFile.Open(pkg,ZipArchiveMode.Update))
-        {
-            foreach(var name in new[]{"HarborWatch.playtest","HarborWatch_Data/Plugins/x86_64/steam_api64.dll","HarborWatch_Data/Managed/com.rlabrecque.steamworks.net.dll"})
-            using(var w=new StreamWriter(z.CreateEntry("HarborWatch/"+name).Open()))w.Write("1.0.0");
-        }
-        await File.WriteAllTextAsync(pkg+".sha256",await Hash(pkg)+"  "+Path.GetFileName(pkg)+"\n");
-        var testStore=new InstallStore(SafeIO.Child(root,"private"),true,()=>false,playtest:true);
-        var candidate=PrivatePackage.Latest(feedRoot,CancellationToken.None);
-        await testStore.InstallPrivateAsync(candidate,Silent,CancellationToken.None);
-        Assert(testStore.Playable(testStore.ReadState())!=null,"playtest installed");
-        var plain=new InstallStore(SafeIO.Child(root,"standard"),true,()=>false);
-        try{await plain.CommitZipAsync(pkg,v1,candidate.Digest,Silent,CancellationToken.None);throw new Exception("cross-channel package accepted");}catch(InvalidDataException){}
-        try{await testStore.CommitZipAsync(zip,v2,digest,Silent,CancellationToken.None);throw new Exception("public package accepted as playtest");}catch(InvalidDataException){}
-        Assert(plain.ReadState().Current==null && testStore.ReadState().Current?.Version=="1.0.0","channel isolation");
-        Log("PASS private feed, channel isolation and rollback");
-        
+        var profilePath=SafeIO.Child(root,"settings.json");
+        var restored=JsonSerializer.Deserialize<Settings>(JsonSerializer.Serialize(new{Root=root,TestSelected=true,PrivateFeed="unavailable"}))!;
+        Assert(restored.TestSelected&&restored.Root==root,"preserve choice from 1.1");
+        SafeIO.AtomicJson(profilePath,restored);
+        var before=st.StartInfo(restored.TestSelected);
+        const string key="HARBORWATCH_STEAM_PROFILE";
+        Assert(before.Environment[key]=="friends-v1","profile is set on game process");
+        await st.CommitZipAsync(zip,new GameVersion(1,4,0,""),digest,Silent,CancellationToken.None);
+        var saved=JsonSerializer.Deserialize<Settings>(File.ReadAllText(profilePath))!;
+        var after=new InstallStore(saved.Root,false).StartInfo(saved.TestSelected);
+        var normal=st.StartInfo(false);
+        Assert(before.FileName!=after.FileName && after.FileName==normal.FileName &&
+            !normal.Environment.ContainsKey(key) && after.Environment[key]=="friends-v1" &&
+            after.WorkingDirectory==Path.GetDirectoryName(after.FileName),"one game across updates");
+        var marked=SafeIO.Child(root,"obsolete.zip");Fixture(marked);
+        using(var z=ZipFile.Open(marked,ZipArchiveMode.Update))z.CreateEntry("HarborWatch/HarborWatch.playtest");
+        try{await st.CommitZipAsync(marked,new GameVersion(1,5,0,""),await Hash(marked),Silent,CancellationToken.None);throw new Exception("old test package accepted");}catch(InvalidDataException){}
+        Assert(st.StartInfo(true).FileName==after.FileName,"old package rejection preserves version");
+        Log("PASS shared install, migration, Steam profile persistence and update");
         string foreign=SafeIO.Child(root,"foreign");Directory.CreateDirectory(foreign);File.WriteAllText(SafeIO.Child(foreign,"existing.txt"),"keep");
         try{_ = new InstallStore(foreign,true);throw new Exception("foreign folder accepted");}catch(IOException){}
         Assert(File.ReadAllText(SafeIO.Child(foreign,"existing.txt"))=="keep","foreign files preserved");Log("PASS refuses unrelated folder");

@@ -1,18 +1,18 @@
 # HarborWatch Launcher
 
-## Версия 1.1.0
+## Версия 1.2.0
 
-Обычные обновления загружаются с GitHub. Для закрытого теста включите **Steam Test**, выберите доверенную папку, которой с вами поделился автор. Доступ на запись должен быть только у автора. Подойдёт папка с локальной синхронизацией или доступная сетевая папка. Файлы должны быть скачаны полностью.
+Одна установка HarborWatch на все режимы. Лаунчер при запуске сам проверяет GitHub Releases, скачивает обновление, сверяет SHA-256 и переключается на проверенную версию. Установка игры и обновления одинаковы для всех.
 
-Лаунчер ищет пару `HarborWatch-Playtest-<версия>-Windows-x64.zip` и `.zip.sha256`, берёт старшую готовую версию, проверяет контрольную сумму и маркер сборки. Папка `HarborWatch-SteamTest` расположена рядом с `HarborWatch`. При смене канала или следующем старте обновляется только выбранная игра. Если общая папка недоступна, установленная версия остаётся доступной. Контрольная сумма выявляет повреждения, доверие к автору обеспечивает доступ к папке.
+Для закрытого теста с друзьями запустите Steam, один раз включите **Steam для друзей (Spacewar)** и нажмите **Играть**. Запускайте игру через ярлык лаунчера. У всех участников должна быть открыта одинаковая версия HarborWatch. Приглашения принимаются в главном меню.
 
-Для проверки оверлея можно добавить сам лаунчер в библиотеку Steam как стороннюю игру и запустить его оттуда. Откройте одинаковую версию игры до принятия приглашения. Тестовые сборки не загружаются в публичный GitHub Releases.
+Выбор хранится отдельно от игры в `%LOCALAPPDATA%\HarborWatchLauncher\settings.json`. Выбор Steam Test из 1.1.0 переносится автоматически. Старая тестовая папка остаётся на диске и больше не используется. При первом запуске лаунчер может один раз скачать общую версию. Для профиля требуется версия игры 0.14.0-beta.9.1 или новее с поддержкой Steam. Профиль работает до настройки зарегистрированного AppID.
 
 Standalone Windows x64 application that installs and updates the public HarborWatch Windows build. The private Unity game source is not included.
 
 ## For players
 
-1. Download `HarborWatchLauncher.exe` from the official [launcher release](https://github.com/VAN1SH2/HarborWatch-Releases/releases/tag/launcher-v1.1.0).
+1. Download `HarborWatchLauncher.exe` from the official [launcher release](https://github.com/VAN1SH2/HarborWatch-Releases/releases/tag/launcher-v1.2.0).
 2. Run the file and choose a parent folder (for example `D:\Games`). A dedicated `HarborWatch` folder is created inside it. Selecting an existing unrelated directory cannot overwrite its contents.
 3. Wait for the verified installation and press **Играть**.
 4. Once the game is playable, the launcher saves a stable per-user copy under LocalAppData\\HarborWatchLauncher\\app and creates a Desktop shortcut. The original downloaded EXE can be deleted. Existing unrelated shortcuts or files are not overwritten. To upgrade the launcher itself, download and run the new launcher EXE once; the stable shortcut survives. If a shortcut cannot be created, the game remains playable.
